@@ -14,34 +14,6 @@ function connection({ baseUrl = 'https://app.streamient.com' }, projectId, signa
   return createClient({ baseUrl, token: process.env.STREAMIENT_ACCESS_TOKEN, projectId, signal, assertCurrent });
 }
 
-async function readLines(client, type, id, from = 1, count = 20000) {
-  let skip = from - 1, offset = 0, pages = 0;
-  const rows = [];
-  const partial = [];
-  for (;;) {
-    const row = await client.get(type, id, offset);
-    if (!row) return null;
-    const parts = row.content.split('\n');
-    offset = row.nextOffset;
-    const tail = offset ? parts.pop() : '';
-    const start = Math.min(skip, parts.length);
-    skip -= start;
-    if (partial.length && start < parts.length) {
-      parts[start] = partial.join('') + parts[start];
-      partial.length = 0;
-    }
-    const end = start + count - rows.length;
-    rows.push(...parts.slice(start, end));
-    if (end < parts.length) break;
-    if (!offset) return { text: rows.join('\n'), from, lines: rows.length };
-    if (skip > 0) continue;
-    // Count the window from the requested line and always finish its first line.
-    if (rows.length === count || (++pages >= 10 && rows.length)) break;
-    partial.push(tail);
-  }
-  return { text: rows.join('\n'), from, lines: rows.length, truncated: true, nextFrom: from + rows.length };
-}
-
 function memory(config) {
   return {
     recallToolNames: readTools,
@@ -93,7 +65,7 @@ function memory(config) {
           },
           async get({ reference: ref, from, lines: count }) {
             if (ref.providerId !== providerId || ref.revision != null || ref.fragment != null || !/^(note|memory)\/[a-f0-9]{24}$/.test(ref.id)) return { status: 'not_found' };
-            const row = await request(client => readLines(client, ...ref.id.split('/'), from, count));
+            const row = await request(client => client.readLines(...ref.id.split('/'), from, count));
             if (!row) return { status: 'not_found' };
             return { status: 'ok', reference: ref, ...row, citations: [{ label: ref.id, reference: ref }] };
           },
@@ -127,7 +99,7 @@ function supplement(config) {
       if (!match) return null;
       const client = shared(ctx);
       if (!client) return null;
-      const part = await readLines(client, match[1], match[2], ctx.fromLine, ctx.lineCount);
+      const part = await client.readLines(match[1], match[2], ctx.fromLine, ctx.lineCount);
       if (!part) return null;
       return { corpus: 'streamient', path: ctx.lookup, content: part.text, fromLine: part.from, lineCount: part.lines };
     }

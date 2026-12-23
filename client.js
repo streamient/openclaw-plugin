@@ -2,7 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 
 const COLLECTIONS = { memory: 'memories', note: 'notes', url: 'urls' };
 const SEARCH_TYPES = { memory: 'memory', notes: 'note', urls: 'url', pages: 'page' };
-const readWindow = offset => '?mcp=true&offset=' + offset + '&limit=20000';
+const PAGE_SIZE = 20000;
+const LINE_WINDOW = 10;
+const MAX_LINE_PAGES = LINE_WINDOW + 1;
+const MAX_READ_REQUESTS = 60; // Leave half of Streamient's default per-minute quota for other calls.
+const readWindow = offset => '?mcp=true&offset=' + offset + '&limit=' + PAGE_SIZE;
+// Only positions survive a provider lease. Every read still checks live project access.
+const lineCursors = new Map();
 const LINK_LIMIT = 50;
 
 function objectId(value) {
@@ -141,8 +147,64 @@ export function createClient({ baseUrl, token, projectId, signal, assertCurrent 
 			return verified;
 		},
 
+		async readLines(type, id, from = 1, count = 20000) {
+			const active = operationSignal();
+			const key = line => JSON.stringify([base, project, type, id, line]);
+			const cursor = lineCursors.get(key(from));
+			let offset = cursor?.offset ?? 0;
+			const rows = [];
+			let skip = offset ? 0 : from - 1;
+			let lineStart = offset, partial = '', pages = 0, updatedAt;
+			const limitError = reason => new Error(`${reason}. Open the source in Streamient or use streamient_get for this project with type ${type}, id ${id}, offset ${lineStart}.`);
+			for (let requests = 1; ; requests++) {
+				const record = await readRecord(type, id, active, false, offset);
+				if (!record) return null;
+				if (requests === 1 && cursor && record.updatedAt !== cursor.updatedAt) {
+					lineCursors.delete(key(from));
+					offset = lineStart = 0;
+					skip = from - 1;
+					continue;
+				}
+				if (requests === 1 || offset === 0) updatedAt = record.updatedAt;
+				else if (record.updatedAt !== updatedAt) throw new Error('Streamient record changed during the read. Retry.');
+				const chunk = text(record.text_content);
+				const size = Array.from(chunk).length;
+				if (size > PAGE_SIZE || (record.has_more && (!size || record.next_offset !== offset + size))) throw new Error('Invalid Streamient text window');
+				const parts = chunk.split('\n');
+				const tail = record.has_more ? parts.pop() : '';
+				const start = Math.min(skip, parts.length);
+				skip -= start;
+				if (start) {
+					lineStart = offset + Array.from(parts.slice(0, start).join('\n')).length + 1;
+					pages = 0;
+				} else pages++;
+				if (start < parts.length) {
+					parts[start] = partial + parts[start];
+					partial = '';
+				}
+				// A seek may end partway through a page. Count only the requested line's characters.
+				if (pages >= MAX_LINE_PAGES && (start === parts.length || Array.from(parts[start]).length > MAX_LINE_PAGES * PAGE_SIZE)) throw limitError('Line too long');
+				const end = start + count - rows.length;
+				rows.push(...parts.slice(start, end));
+				if (!record.has_more && end >= parts.length) return { text: rows.join('\n'), from, lines: rows.length };
+				if (rows.length === count || (pages >= LINE_WINDOW && rows.length)) break;
+				if (requests >= MAX_READ_REQUESTS) throw limitError('Line too far ahead');
+				if (!skip) partial += tail;
+				offset = record.next_offset;
+			}
+			const result = rows.join('\n');
+			const nextFrom = from + rows.length;
+			if (typeof updatedAt === 'string' && updatedAt) {
+				const nextKey = key(nextFrom);
+				lineCursors.delete(nextKey);
+				if (lineCursors.size >= 64) lineCursors.delete(lineCursors.keys().next().value);
+				lineCursors.set(nextKey, { updatedAt, offset: lineStart + Array.from(result).length + 1 });
+			}
+			return { text: result, from, lines: rows.length, truncated: true, nextFrom };
+		},
+
 		async get(type, id, offset = 0) {
-		if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid Streamient offset');
+			if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid Streamient offset');
 			const active = operationSignal();
 			let record;
 			if (type === 'page') {

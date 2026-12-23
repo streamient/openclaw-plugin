@@ -106,6 +106,10 @@ Private tools require a non-sandboxed, owner-private session for the mapped agen
 | `streamient_links` | Follow the first 50 links from a note, memory or URL. Returns only verified notes, memories and URLs in the mapped project. |
 | `streamient_remember` | Save a title and text when `writes` is enabled. |
 
+For **long documents**, pass `nextFrom` back as `from` in the next `memory.get` call. The plugin remembers up to 64 positions in memory and checks the record's revision before resuming. It stores no document text between calls. After an edit, start again at line 1 for a consistent copy.
+
+Line reads stop if a single line cannot fit in 11 pages of 20,000 characters or if finding the requested lines takes more than 60 requests. For a private record, call `streamient_get` with the type, ID and character offset from the error. Follow `nextOffset` to continue. For a shared project, open the source in Streamient.
+
 **Writes** default to off. In provider mode, enabling writes also lets OpenClaw ask the agent to save new decisions before compaction when its memory flush is enabled. The companion leaves compaction to the existing provider. A failed request surfaces an error. Check the project before retrying a timed-out write.
 
 **Automatic recall** defaults to off. To opt in, set `autoRecall: true` inside `config` and add the following sibling of `config` in the plugin entry.

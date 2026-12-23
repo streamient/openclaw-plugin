@@ -281,11 +281,45 @@ test('a single very long line stops within eleven REST requests', async t => {
   note.setContent('x'.repeat(2400001), '2026-12-23T09:02:00.000Z');
   const provider = await open(register().memory);
   const reference = { providerId: 'streamient-memory', id: 'note/' + id };
-  const [result] = await Promise.allSettled([provider.get({ reference })]);
-  assert.ok(note.offsets.length <= 11, `made ${note.offsets.length} REST requests`);
-  assert.equal(result.status, 'rejected');
-  assert.match(result.reason.message, /streamient_get/);
-  assert.match(result.reason.message, /offset\W+0\b/);
+  for (const from of [1, 2]) {
+    note.offsets.length = 0;
+    await assert.rejects(provider.get({ reference, from, lines: 1 }), /streamient_get.*offset 0\b/);
+    assert.ok(note.offsets.length <= 11, `made ${note.offsets.length} REST requests`);
+  }
+});
+
+test('skipping a prefix does not consume the requested line’s read window', async t => {
+  const note = noteServer(t);
+  const { memory, tools } = register();
+  const provider = await open(memory);
+  const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+  const content = 'x'.repeat(200001);
+  note.setContent('a'.repeat(19999) + '\n' + content, '2026-12-23T09:04:00.000Z');
+  assert.ok((await provider.get({ reference, from: 2 })).text === content);
+  note.setContent('😀\n' + 'x'.repeat(220001), '2026-12-23T09:04:00.001Z');
+  await assert.rejects(provider.get({ reference, from: 2 }), /streamient_get.*offset 2\b/);
+  const get = tools(ctx).find(tool => tool.name === 'streamient_get');
+  const { details } = await get.execute('1', { type: 'note', id, offset: 2 });
+  assert.equal(details.content, 'x'.repeat(20000));
+  assert.equal(details.nextOffset, 20002);
+});
+
+test('a distant uncached line cannot consume the entire minute’s request limit', async t => {
+  const note = noteServer(t, shared);
+  note.setContent(('a'.repeat(99) + '\n').repeat(15000), '2026-12-23T09:07:00.000Z');
+  const { corpus } = register({ sharedProjects: { main: shared } }, true);
+  await assert.rejects(corpus.get({ agentId, lookup: 'streamient/note/' + id, fromLine: 14000 }), /Line too far ahead/);
+  assert.equal(note.offsets.length, 60);
+});
+
+test('a revision change during one read cannot splice two versions together', async t => {
+  const provider = await open(register().memory);
+  const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+  let revision = 0;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ note: {
+    _id: id, project, updatedAt: String(++revision), text_content: 'x', has_more: revision === 1, next_offset: 1
+  } }));
+  await assert.rejects(provider.get({ reference }), /changed/);
 });
 
 test('a line can be 220000 characters but no longer', async t => {
