@@ -14,12 +14,22 @@ function connection(config, projectId, signal, assertCurrent) {
   return createClient({ baseUrl: config.baseUrl || 'https://app.streamient.com', token: process.env.STREAMIENT_ACCESS_TOKEN, projectId, signal, assertCurrent });
 }
 
-function lines(content, from = 1, count) {
-  const rows = content.split('\n');
-  const start = Math.max(1, from);
-  const selected = rows.slice(start - 1, count == null ? undefined : start - 1 + count);
-  const next = start + selected.length;
-  return { text: selected.join('\n'), from: start, lines: selected.length, ...(next <= rows.length && { truncated: true, nextFrom: next }) };
+async function readLines(client, type, id, from = 1, count = 20000) {
+  let row = await client.get(type, id);
+  if (!row) return null;
+  let rows = row.content.split('\n');
+  // The REST API pages by code point. Only complete lines can advance a line cursor.
+  for (let page = 1; row.nextOffset && rows.length < from + count && page < 10; page++) {
+    row = await client.get(type, id, row.nextOffset);
+    if (!row) return null;
+    rows.push(...(rows.pop() + row.content).split('\n'));
+  }
+  if (row.nextOffset) rows.pop();
+  if (row.nextOffset && rows.length < from) throw new Error('Line outside the read window. Use streamient_get with an offset.');
+  const selected = rows.slice(from - 1, from - 1 + count);
+  const next = from + selected.length;
+  const more = next <= rows.length || row.nextOffset;
+  return { text: selected.join('\n'), from, lines: selected.length, ...(more && { truncated: true, nextFrom: next }) };
 }
 
 function memory(config) {
@@ -73,9 +83,9 @@ function memory(config) {
           },
           async get({ reference: ref, from, lines: count }) {
             if (ref.providerId !== providerId || ref.revision != null || ref.fragment != null || !/^(note|memory)\/[a-f0-9]{24}$/.test(ref.id)) return { status: 'not_found' };
-            const row = await request(client => client.get(...ref.id.split('/')));
+            const row = await request(client => readLines(client, ...ref.id.split('/'), from, count));
             if (!row) return { status: 'not_found' };
-            return { status: 'ok', reference: ref, ...lines(row.content, from, count), citations: [{ label: row.title || row.type, reference: ref }] };
+            return { status: 'ok', reference: ref, ...row, citations: [{ label: ref.id, reference: ref }] };
           },
           async close() { closed = true; }
         };
@@ -107,10 +117,9 @@ function supplement(config) {
       if (!match) return null;
       const client = shared(ctx);
       if (!client) return null;
-      const row = await client.get(match[1], match[2]);
-      if (!row) return null;
-      const part = lines(row.content, ctx.fromLine, ctx.lineCount);
-      return { corpus: 'streamient', path: ctx.lookup, title: row.title, content: part.text, fromLine: part.from, lineCount: part.lines };
+      const part = await readLines(client, match[1], match[2], ctx.fromLine, ctx.lineCount);
+      if (!part) return null;
+      return { corpus: 'streamient', path: ctx.lookup, content: part.text, fromLine: part.from, lineCount: part.lines };
     }
   };
 }
@@ -118,9 +127,9 @@ function supplement(config) {
 const record = { type: { type: 'string', enum: ['note', 'memory', 'url', 'page'] }, id: { type: 'string', minLength: 1 } };
 const tools = [
   ['streamient_search', 'Search project memories, notes, saved URLs and crawled pages. Returns source IDs.', { query: { type: 'string', minLength: 1, maxLength: 2000 } }, (client, args) => client.search(args.query, 5, true)],
-  ['streamient_get', 'Read a Streamient search result by type and ID.', record, (client, args) => client.get(args.type, args.id)],
+  ['streamient_get', 'Read up to 20000 characters. Use a search offset or nextOffset to continue.', { ...record, offset: { type: 'integer', minimum: 0 } }, (client, args) => client.get(args.type, args.id, args.offset)],
   ['streamient_links', 'Find linked Streamient records in this project.', { ...record, type: { type: 'string', enum: ['note', 'memory', 'url'] } }, (client, args) => client.links(args.type, args.id)],
-  ['streamient_remember', 'Save one durable decision or preference. Never include secrets.', { title: { type: 'string', minLength: 1, maxLength: 160 }, text: { type: 'string', minLength: 1, maxLength: 16000 } }, (client, args, ctx) => client.store({ text: args.text, title: args.title, origin: ctx.memoryFlush ? 'flush' : 'tool' })]
+  ['streamient_remember', 'Save one durable decision or preference. Never include secrets.', { title: { type: 'string', minLength: 1, maxLength: 160 }, text: { type: 'string', minLength: 1, maxLength: 16000 } }, (client, args, ctx, callId) => client.store({ text: args.text, title: args.title, origin: ctx.memoryFlush ? 'flush' : 'tool' }, ctx.memoryFlush?.flushId || [ctx.sessionId, ctx.runId, callId])]
 ];
 
 function privateProject(config, ctx) {
@@ -142,15 +151,14 @@ export default {
       if (!project) return [];
       return enabled.map(([name, description, properties, run]) => ({
         name, label: name, description,
-        parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
-        async execute(_id, args, signal) {
+        parameters: { type: 'object', properties, required: Object.keys(properties).filter(key => key !== 'offset'), additionalProperties: false },
+        async execute(callId, args, signal) {
           function check() {
             ctx.assertInvocationCurrent();
             ctx.assertMemoryAudienceCurrent?.();
-            if (name === 'streamient_remember') ctx.assertInputCommitAllowed?.();
           }
           check();
-          const result = await run(connection(config, project, signal, check), args, ctx);
+          const result = await run(connection(config, project, signal, check), args, ctx, callId);
           check();
           return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
         }
@@ -161,7 +169,7 @@ export default {
     });
     if (config.autoRecall) api.on('before_prompt_build', async (event, ctx) => {
       const project = privateProject(config, ctx);
-      const query = event.currentUserMessage?.trim().slice(0, 1000);
+      const query = (event.currentUserMessage ?? (event.messages?.length === 0 ? event.prompt : ''))?.trim().slice(0, 1000);
       if (!project || !query || !ctx.toolAuthority?.allows('streamient_search')) return;
       function check() {
         ctx.toolAuthority.assertActive();

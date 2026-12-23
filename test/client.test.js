@@ -99,9 +99,9 @@ test('writes are keyed and scoped, with a validated compact receipt', async (t) 
 		return Response.json({ memory: { _id: memory, project: destination, host_id: 'ignored' } });
 	});
 	const client = createClient(config);
-	assert.deepEqual(await client.store({ text: 'Deployment notes', tags: ['b', ' a ', 'a'] }), { id: memory, type: 'memory' });
+	assert.deepEqual(await client.store({ text: 'Deployment notes', tags: ['b', ' a ', 'a'] }, 'same-call'), { id: memory, type: 'memory' });
 	destination = other;
-	await assert.rejects(client.store({ text: 'Deployment notes', tags: ['a', 'b'] }), /Invalid Streamient write receipt/);
+	await assert.rejects(client.store({ text: 'Deployment notes', tags: ['a', 'b'] }, 'same-call'), /Invalid Streamient write receipt/);
 	await assert.rejects(client.store({ text: '' }), /Memory text is required/);
 	assert.equal(http.mock.callCount(), 2);
 });

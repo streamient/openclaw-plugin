@@ -10,7 +10,6 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "required": ["projects"],
     "properties": {
       "baseUrl": { "type": "string", "default": "https://app.streamient.com" },
       "projects": {

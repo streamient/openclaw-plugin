@@ -6,7 +6,7 @@
   "type": "module",
   "repository": "github:streamient/openclaw-plugin",
   "homepage": "https://github.com/streamient/openclaw-plugin#readme",
-  "files": ["index.js", "client.js", "openclaw.plugin.json"],
+  "files": ["index.js", "client.js", "openclaw.plugin.json", "assets/icon.png"],
   "openclaw": {
     "extensions": ["./index.js"],
     "compat": { "pluginApi": ">=2026.12.18", "minGatewayVersion": "2026.12.18" },
