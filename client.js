@@ -182,12 +182,15 @@ export function createClient({ baseUrl, token, projectId, signal, assertCurrent 
 					parts[start] = partial + parts[start];
 					partial = '';
 				}
-				// A seek may end partway through a page. Count only the requested line's characters.
-				if (pages >= MAX_LINE_PAGES && (start === parts.length || Array.from(parts[start]).length > MAX_LINE_PAGES * PAGE_SIZE)) throw limitError('Line too long');
+				if (pages >= MAX_LINE_PAGES) {
+					// A direct seek can see past the same window that ends a resumed read.
+					const newline = record.has_more || start + 1 < parts.length ? 1 : 0;
+					if (start === parts.length || Array.from(parts[start]).length + newline > MAX_LINE_PAGES * PAGE_SIZE) throw limitError('Line too long');
+				}
 				const end = start + count - rows.length;
 				rows.push(...parts.slice(start, end));
 				if (!record.has_more && end >= parts.length) return { text: rows.join('\n'), from, lines: rows.length };
-				if (rows.length === count || (pages >= LINE_WINDOW && rows.length)) break;
+				if (rows.length === count || (rows.length && (pages >= LINE_WINDOW || requests >= MAX_READ_REQUESTS))) break;
 				if (requests >= MAX_READ_REQUESTS) throw limitError('Line too far ahead');
 				if (!skip) partial += tail;
 				offset = record.next_offset;

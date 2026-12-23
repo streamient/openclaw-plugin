@@ -276,6 +276,26 @@ for (const useCorpus of [false, true]) {
   });
 }
 
+for (const [scope, length, suffix] of [['3', 219999, '\nB'], ['4', 220000, ''], ['5', 220000, '\nB']]) {
+  test(`direct and resumed reads agree on ${length} characters followed by ${suffix ? 'a newline' : 'EOF'}`, async t => {
+    const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+    const projectId = scope.repeat(24);
+    const note = noteServer(t, projectId);
+    const provider = await open(register({ projects: { main: projectId } }).memory);
+    const read = from => provider.get({ reference, from, lines: 1 });
+    const line = '😀' + 'z'.repeat(length - 1);
+    note.setContent('A\n' + line + suffix, '2026-12-23T09:09:00.000Z');
+    for (const resume of [false, true]) {
+      if (resume) assert.equal((await read(1)).nextFrom, 2);
+      note.offsets.length = 0;
+      if (length === 220000 && suffix) await assert.rejects(read(2), /Line too long.*offset 2\b/);
+      else assert.ok((await read(2)).text === line);
+      assert.equal(note.offsets[0], resume ? 2 : 0);
+      assert.equal(note.offsets.length, resume ? 11 : 12);
+    }
+  });
+}
+
 test('a single very long line stops within eleven REST requests', async t => {
   const note = noteServer(t);
   note.setContent('x'.repeat(2400001), '2026-12-23T09:02:00.000Z');

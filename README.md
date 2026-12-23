@@ -108,7 +108,9 @@ Private tools require a non-sandboxed, owner-private session for the mapped agen
 
 For **long documents**, pass `nextFrom` back as `from` in the next `memory.get` call. The plugin remembers up to 64 positions in memory and checks the record's revision before resuming. It stores no document text between calls. After an edit, start again at line 1 for a consistent copy.
 
-Line reads stop if a single line cannot fit in 11 pages of 20,000 characters or if finding the requested lines takes more than 60 requests. For a private record, call `streamient_get` with the type, ID and character offset from the error. Follow `nextOffset` to continue. For a shared project, open the source in Streamient.
+Each line can use up to 220,000 Unicode characters, including its newline if present. At 60 requests, the reader returns all complete lines it has collected. Use `nextFrom` to continue in `memory.get`.
+
+If a line exceeds the limit or the reader cannot reach a complete line in 60 requests, it reports an error. For a private record, call `streamient_get` with the type, ID and character offset from the error. Follow `nextOffset` to continue. For a shared project, open the source in Streamient.
 
 **Writes** default to off. In provider mode, enabling writes also lets OpenClaw ask the agent to save new decisions before compaction when its memory flush is enabled. The companion leaves compaction to the existing provider. A failed request surfaces an error. Check the project before retrying a timed-out write.
 
