@@ -312,6 +312,25 @@ test('a distant uncached line cannot consume the entire minute’s request limit
   assert.equal(note.offsets.length, 60);
 });
 
+test('a capped line read returns complete lines and resumes at the next line', async t => {
+  const note = noteServer(t);
+  const rows = Array.from({ length: 15000 }, (_, index) => String(index + 1).padStart(99, 'n'));
+  note.setContent(rows.join('\n') + '\n', '2026-12-23T09:08:00.000Z');
+  const provider = await open(register().memory);
+  const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+  const result = await provider.get({ reference, from: 11801, lines: 201 });
+  assert.equal(note.offsets.length, 60);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.lines, 200);
+  assert.equal(result.text, rows.slice(11800, 12000).join('\n'));
+  assert.equal(result.truncated, true);
+  assert.equal(result.nextFrom, 12001);
+
+  const resumed = await provider.get({ reference, from: result.nextFrom, lines: 1 });
+  assert.deepEqual(note.offsets.slice(60), [1200000]);
+  assert.equal(resumed.text, rows[12000]);
+});
+
 test('a revision change during one read cannot splice two versions together', async t => {
   const provider = await open(register().memory);
   const reference = { providerId: 'streamient-memory', id: 'note/' + id };
