@@ -1,0 +1,24 @@
+{
+  "id": "streamient-memory",
+  "kind": "memory",
+  "activation": { "onStartup": true },
+  "name": "Streamient Memory",
+  "description": "Recall and store decisions in Streamient and follow links to project sources.",
+  "contracts": {
+    "tools": ["streamient_search", "streamient_get", "streamient_links", "streamient_remember"]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["projects"],
+    "properties": {
+      "baseUrl": { "type": "string", "default": "https://app.streamient.com" },
+      "projects": {
+        "type": "object",
+        "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{24}$" }
+      },
+      "autoRecall": { "type": "boolean", "default": false },
+      "writes": { "type": "boolean", "default": false }
+    }
+  }
+}
