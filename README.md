@@ -42,7 +42,7 @@ openclaw plugins install --force --accept-capabilities ./streamient-openclaw-com
 3. Find the project ID with Streamient's `list_projects` MCP tool or [REST API](https://docs.streamient.com/api/). Replace the example ID and agent name below. Map every agent that needs access. Unmapped agents have no default project.
 4. Merge one example into the Gateway configuration. Include the plugin ID in `plugins.allow` if you already use an allowlist. Restart the Gateway.
 
-The default Cloud origin is `https://app.streamient.com`. For self-hosted Streamient, add `"baseUrl": "https://your-instance.com"` inside the plugin's `config`. Use a server you trust with the token. Only loopback addresses can use HTTP.
+Omit `baseUrl` to use `https://app.streamient.com`. For self-hosted Streamient, add `"baseUrl": "https://your-instance.com"` inside the plugin's `config`. A blank address blocks requests. Use a server you trust with the token. Only loopback addresses can use HTTP.
 
 ### Memory provider
 
@@ -92,7 +92,7 @@ Expect a ready provider and results from the assigned project's notes and memori
 
 **Only configure `sharedProjects` for material safe to share with every non-sandboxed session of that agent.** Memory Core's corpus interface omits owner identity. It can expose the shared project's notes and memories to group conversations. A private project cannot also be mapped as shared.
 
-- With Memory Core, enable `memory.search.enabled`. Ask the agent to use `memory_search` with `corpus: "all"`. For a returned `streamient/` path, use `memory_get` with `corpus: "wiki"`, OpenClaw's selector for supplementary records.
+- With Memory Core, enable `memory.search.enabled`. Ask the agent to use `memory_search` with `corpus: "all"`. For a returned `streamient/` path, use `memory_get` with `corpus: "wiki"`, OpenClaw's selector for supplementary records. In OpenClaw 2026.12.18, embedded Memory Core sessions can lack a verified owner identity. Shared search still works, but private tools and automatic recall stay off in those sessions.
 - With Knowledge, keep `plugins.slots.memory` set to `knowledge`. Omit `sharedProjects`. Ask the agent to search Streamient and compare the sources with its Knowledge records. Each system retains its own data.
 
 ## Tools and permissions

@@ -11,7 +11,7 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "baseUrl": { "type": "string", "default": "https://app.streamient.com" },
+      "baseUrl": { "type": "string", "pattern": "\\S", "default": "https://app.streamient.com" },
       "projects": {
         "type": "object",
         "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{24}$" }

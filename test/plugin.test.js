@@ -13,13 +13,22 @@ process.env.STREAMIENT_ACCESS_TOKEN = 'fixture-only';
 
 function register(options = {}, companion = false) {
   const state = { warnings: [] };
+  const prompts = new Map();
   plugin.register({
     id: companion ? 'streamient-companion' : 'streamient-memory',
     pluginConfig: { projects: { main: project }, ...options },
     registerTool(factory) { state.tools = factory.create; },
     registerMemoryCapability(value) { state.memory = value; },
     registerMemoryCorpusSupplement(value) { state.corpus = value; },
+    runContext: {
+      setRunContext({ runId, namespace, value }) { prompts.set(runId + namespace, value); },
+      getRunContext({ runId, namespace }) { return prompts.get(runId + namespace); }
+    },
     on(name, hook, opts) {
+      if (name === 'before_model_resolve') {
+        state.prepare = hook;
+        return;
+      }
       assert.equal(name, 'before_prompt_build');
       assert.equal(opts.requiresToolAuthority, true);
       state.recall = hook;
@@ -46,6 +55,17 @@ function server(t, scope = project) {
 async function open(memory, who = authority, purpose = 'default') {
   return (await memory.providerRuntime.open({ agentId, purpose, context: { authority: who, assertCurrent() {} } })).provider;
 }
+
+test('only an omitted base URL defaults to Cloud, invalid overrides never send a write', async t => {
+  const calls = server(t);
+  for (const baseUrl of ['', '   ', null, 'invalid']) {
+    const provider = await open(register({ writes: true, baseUrl }).memory);
+    await assert.rejects(provider.store({ text: 'Private' }), /Invalid Streamient base URL/);
+  }
+  assert.equal(calls.length, 0);
+  await (await open(register().memory)).health();
+  assert.equal(new URL(calls[0]).origin, 'https://app.streamient.com');
+});
 
 test('native provider scopes, cites and pages results and gates flush writes', async t => {
   const calls = server(t);
@@ -108,6 +128,23 @@ test('automatic recall respects tool policy and empty messages, skips history an
   assert.doesNotMatch(warnings[0], /private/);
 });
 
+test('resumed recall uses the current run before projection, never the prepared history', async t => {
+  const calls = server(t);
+  const { prepare, recall } = register({ autoRecall: true });
+  const turn = { ...ctx, runId: 'one', toolAuthority: { allows: () => true, assertActive() {} } };
+  const event = { prompt: 'private projected history', messages: [{}], continuity: { state: 'resumed', history: 'included' } };
+  await prepare({ prompt: 'Which color?' }, turn);
+  await prepare({ prompt: 'Other request' }, { ...turn, runId: 'two' });
+  await recall(event, { ...turn, memoryAudience: undefined });
+  await recall(event, { ...turn, toolAuthority: undefined });
+  await recall(event, { ...turn, runId: 'unknown' });
+  await recall({ ...event, currentUserMessage: '' }, turn);
+  assert.equal(calls.length, 0);
+  assert.match((await recall(event, turn))?.prependContext, /Use blue/);
+  await recall({ ...event, currentUserMessage: 'Explicit' }, turn);
+  assert.deepEqual(calls.filter(call => call.query).map(call => call.query), ['Which color?', 'Explicit']);
+});
+
 test('companion supplements only an explicitly shared corpus and keeps the active provider', async t => {
   const calls = server(t, shared);
   assert.equal(register({}, true).corpus, undefined);
@@ -134,6 +171,33 @@ test('a retry reuses its receipt, a new save gets its own, and revoked calls nev
   current = false;
   await assert.rejects(save.execute('after', input), /stale/);
   assert.equal(calls.length, 3);
+});
+
+test('line cursors resume beyond ten pages, including inside a split line', async t => {
+  const prefix = ('n'.repeat(99) + '\n').repeat(1999);
+  const tail = 'z'.repeat(101);
+  let content = prefix + tail + '\nLast';
+  t.mock.method(globalThis, 'fetch', async path => {
+    const offset = Number(new URL(path).searchParams.get('offset'));
+    const next = offset + 20000;
+    return Response.json({ memory: { _id: id, project, text_content: content.slice(offset, next), has_more: next < content.length, next_offset: next } });
+  });
+  const reference = { providerId: 'streamient-memory', id: 'memory/' + id };
+  const provider = await open(register().memory);
+  const first = await provider.get({ reference });
+  assert.equal(first.nextFrom, 2000);
+  assert.equal(first.text, prefix.slice(0, -1));
+  const rest = await provider.get({ reference, from: first.nextFrom });
+  assert.equal(rest.text, tail + '\nLast');
+  assert.equal(rest.nextFrom, undefined);
+  const { corpus } = register({ projects: {}, sharedProjects: { main: project } }, true);
+  assert.equal((await corpus.get({ agentId, lookup: 'streamient/' + reference.id, fromLine: 2001, lineCount: 1 })).content, 'Last');
+  content = prefix + 'n'.repeat(99) + '\nZ';
+  const boundary = await provider.get({ reference });
+  assert.equal(boundary.nextFrom, 2001);
+  assert.equal((await provider.get({ reference, from: boundary.nextFrom })).text, 'Z');
+  content = 'x'.repeat(200001);
+  assert.equal((await provider.get({ reference })).text, content);
 });
 
 test('line reads join split lines and the get tool accepts a code point offset', async t => {
