@@ -52,6 +52,22 @@ function server(t, scope = project) {
   return calls;
 }
 
+function noteServer(t, scope = project) {
+  const offsets = [];
+  let codePoints, updatedAt;
+  t.mock.method(globalThis, 'fetch', async (path, { method }) => {
+    const url = new URL(path);
+    assert.equal(method, 'GET');
+    assert.equal(url.pathname, '/api/v1/notes/' + id);
+    const offset = Number(url.searchParams.get('offset'));
+    const end = offset + Number(url.searchParams.get('limit'));
+    const has_more = end < codePoints.length;
+    offsets.push(offset);
+    return Response.json({ note: { _id: id, project: scope, updatedAt, offset, text_content: codePoints.slice(offset, end).join(''), total_chars: codePoints.length, has_more, next_offset: has_more ? end : null } });
+  });
+  return { offsets, setContent(content, revision) { codePoints = Array.from(content); updatedAt = revision; } };
+}
+
 async function open(memory, who = authority, purpose = 'default') {
   return (await memory.providerRuntime.open({ agentId, purpose, context: { authority: who, assertCurrent() {} } })).provider;
 }
@@ -216,4 +232,70 @@ test('line reads join split lines and the get tool accepts a code point offset',
   assert.equal(first.details.nextOffset, 3);
   const more = await get.execute('2', { type: 'memory', id, offset: 3 });
   assert.equal(more.details.content, 'C\nD');
+});
+
+test('line continuations read each REST page once across provider leases', async t => {
+  const note = noteServer(t);
+  const content = Array.from({ length: 10000 }, (_, index) => String(index).padStart(99, 'n') + '\n').join('');
+  note.setContent(content, '2026-12-23T09:00:00.000Z');
+  const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+  const { memory } = register();
+  const chunks = [];
+  let from = 1;
+  while (from !== undefined) {
+    const provider = await open(memory);
+    const result = await provider.get({ reference, from });
+    await provider.close();
+    assert.equal(result.status, 'ok');
+    chunks.push(result.text);
+    if (result.nextFrom !== undefined) assert.ok(result.nextFrom > from);
+    from = result.nextFrom;
+  }
+  assert.ok(chunks.join('\n') === content, 'line continuations reconstruct the entire note');
+  assert.equal(note.offsets.length, 50);
+  assert.deepEqual(note.offsets, Array.from({ length: 50 }, (_, index) => index * 20000));
+});
+
+for (const useCorpus of [false, true]) {
+  test(`${useCorpus ? 'shared corpus' : 'native provider'} uses code-point cursors and discards them after a note changes`, async t => {
+    const note = noteServer(t, useCorpus ? shared : project);
+    const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+    const { corpus } = register({ sharedProjects: { main: shared } }, true);
+    const provider = await open(register().memory);
+    const read = async from => useCorpus
+      ? (await corpus.get({ agentId, lookup: 'streamient/' + reference.id, fromLine: from, lineCount: 1 })).content
+      : (await provider.get({ reference, from, lines: 1 })).text;
+    note.setContent('😀\nSecond\nThird', '2026-12-23T09:01:00.120Z');
+    assert.equal(await read(1), '😀');
+    assert.equal(await read(2), 'Second');
+    const firstOffsets = note.offsets.slice();
+    assert.equal(await read(1), '😀');
+    note.setContent('A longer 😀 line\nNew second\nThird', '2026-12-23T09:01:00.121Z');
+    assert.equal(await read(2), 'New second');
+    assert.deepEqual(firstOffsets, [0, 2]);
+  });
+}
+
+test('a single very long line stops within eleven REST requests', async t => {
+  const note = noteServer(t);
+  note.setContent('x'.repeat(2400001), '2026-12-23T09:02:00.000Z');
+  const provider = await open(register().memory);
+  const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+  const [result] = await Promise.allSettled([provider.get({ reference })]);
+  assert.ok(note.offsets.length <= 11, `made ${note.offsets.length} REST requests`);
+  assert.equal(result.status, 'rejected');
+  assert.match(result.reason.message, /streamient_get/);
+  assert.match(result.reason.message, /offset\W+0\b/);
+});
+
+test('a line can be 220000 characters but no longer', async t => {
+  const note = noteServer(t);
+  const provider = await open(register().memory);
+  const reference = { providerId: 'streamient-memory', id: 'note/' + id };
+  const content = 'x'.repeat(220000);
+  note.setContent(content, '2026-12-23T09:03:00.000Z');
+  assert.ok((await provider.get({ reference })).text === content, 'returns a line at the limit in full');
+  assert.equal(note.offsets.length, 11);
+  note.setContent(content + 'x', '2026-12-23T09:03:00.001Z');
+  await assert.rejects(provider.get({ reference }), /streamient_get/);
 });
