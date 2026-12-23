@@ -4,6 +4,7 @@ const preference = /\b(?:my personal (?:preference|notes|plans?)|my (?:food|musi
 const followUp = /^(?:and\b|also\b|(?:but )?what about\b|how about\b|follow[ -]?up\b|compare (?:them|both)\b|what else\b|(?:can|could|would) you (?:elaborate|expand|continue|explain (?:that|those|it))\b)|\b(?:(?:both products|the two products)|did we\b[^.!?]*\b(?:that|those|the same)|that (?:one|change|decision|approach|feature|issue|project)|(?:does|did|is|are|was|were|can|could|would|will|should) (?:it|they|that|those)|(?:fix|explain|show|do|test|check) (?:it|that|those))\b/iu;
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const key = value => value.toLowerCase().replace(/[ſς]/gu, letter => letter === 'ſ' ? 's' : 'σ');
+const resolution = /\b(?:(?:that|this|it) worked|it works now|(?:fixed|solved|resolved) (?:it|the issue|the problem))\b|^(?:fixed|solved|resolved)(?=$|[.!?,])/iu;
 
 export function createRouter(routes) {
   if (!Array.isArray(routes)) throw new TypeError('Expected an array of Streamient routes.');
@@ -40,7 +41,7 @@ export function createRouter(routes) {
     if (projects.length) return { projects, query: query.slice(prefix?.[0].length ?? 0).trim() || query, explicit: true, personal: false };
 
     // shortcut: Recognize text cues only, add trusted topic context if follow-ups need semantic matching.
-    const retained = followUp.test(visible) ? [...new Set(previous.filter(id => projectIds.has(id)))] : [];
+    const retained = followUp.test(visible) || resolution.test(visible) ? [...new Set(previous.filter(id => projectIds.has(id)))] : [];
     return { projects: retained, query, explicit: false, personal: !retained.length };
   };
 }

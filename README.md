@@ -24,7 +24,7 @@ pnpm test
 
 ```sh
 npm pack --ignore-scripts
-openclaw plugins install --force --accept-capabilities ./streamient-openclaw-plugin-0.2.0.tgz
+openclaw plugins install --force --accept-capabilities ./streamient-openclaw-plugin-0.3.0.tgz
 ```
 
 **Enhance Memory Core or keep Knowledge** with the companion package instead.
@@ -32,7 +32,7 @@ openclaw plugins install --force --accept-capabilities ./streamient-openclaw-plu
 ```sh
 pnpm run companion
 npm pack ./dist/companion --ignore-scripts
-openclaw plugins install --force --accept-capabilities ./streamient-openclaw-companion-0.2.0.tgz
+openclaw plugins install --force --accept-capabilities ./streamient-openclaw-companion-0.3.0.tgz
 ```
 
 ## Connect a project
@@ -97,14 +97,16 @@ Expect a ready provider and results from the assigned project's notes and memori
 
 ## Tools and permissions
 
-Private tools require a non-sandboxed, owner-private session for the mapped agent. A missing or mismatched audience denies access. Try a fresh direct owner conversation if the tools are missing. Authorized Gateway operators with memory read access can search and read provider records. Existing MCP connections have their own permissions.
+By default, tools require a non-sandboxed owner DM or private topic for the mapped agent. A missing or mismatched audience denies access. Authorized Gateway operators with memory read access can search and read provider records. Existing MCP connections have their own permissions.
+
+To extend the same projects to a trusted Telegram group and all its topics, add `"trustedTelegramGroups": { "main": ["-1001234567890"] }` inside the plugin config. Replace the agent and negative chat ID. OpenClaw must verify the conversation. Other groups stay excluded. **Everyone reading that group could see recalled information.** Restrict group membership and sender allowlists before enabling this. With writes enabled, the group can also save decisions visible to the agent's other authorized chats.
 
 | Tool | Purpose |
 | --- | --- |
 | `streamient_search` | Find up to five memories, notes, saved URLs or crawled pages. |
 | `streamient_get` | Read a result by `type` and `id`. Pass a match's `offset` or the previous `nextOffset` to read up to 20,000 Unicode characters at a time. |
 | `streamient_links` | Follow the first 50 links from a note, memory or URL. Returns only verified notes, memories and URLs in the mapped project. |
-| `streamient_remember` | Save a title and text when `writes` is enabled. |
+| `streamient_remember` | Save a decision, preference or verified fix when `writes` is enabled. |
 
 For **long documents**, pass `nextFrom` back as `from` in the next `memory.get` call. The plugin remembers up to 64 positions in memory and checks the record's revision before resuming. It stores no document text between calls. After an edit, start again at line 1 for a consistent copy.
 
@@ -122,9 +124,9 @@ If a line exceeds the limit or the reader cannot reach a complete line in 60 req
 
 On eligible turns, the plugin sends up to 1,000 characters of the request to Streamient, including sensitive text you may have entered. By default it searches memories and notes. It passes up to three excerpts to the model as untrusted context. If the tool is denied, the current request cannot be isolated, or the search times out after three seconds, the turn continues without recalled text.
 
-## Route private chats by project
+## Route chats by project
 
-Add `routes` to either package's configuration. Keep a private default in `projects`. Give each product its own ID and unique names. Enable conversation access in the plugin's hooks as shown above. Enable prompt modification for automatic recall.
+Add `routes` to either package's configuration. Set the agent's default in `projects`. Give each product its own ID and unique names. Enable conversation access in the plugin's hooks as shown above. Enable prompt modification for automatic recall.
 
 ```json
 {
@@ -142,9 +144,11 @@ Add `routes` to either package's configuration. Keep a private default in `proje
 - Ask “In Atlas, how do we assign mail?” to select Atlas. A leading scope takes priority over incidental mentions later in the message. The plugin ignores names in quotes, code spans, fenced code, email addresses and links.
 - Ask “What about permissions?” to continue, or “In Beacon, how does sharing work?” to switch. The plugin recognizes common English follow-up phrases. It keeps recent session choices in memory until eviction or a reload. Repeat the product name when the topic is unclear.
 - Ask “Compare Atlas and Beacon” to search each project separately. Comparisons are read-only. Name one project to save a decision.
-- Say “Back to personal” to return to the private default. Personal preference phrases use the private default unless you start with an explicit product scope. Messages without a recognized product or follow-up also use that default.
+- Say “Back to personal” to return to the agent's default project. Personal preference phrases use that project unless you start with an explicit product scope. Messages without a recognized product or follow-up also use that default. Trusted groups can access this project too.
 
 The plugin selects projects before the model answers. Automatic recall searches up to three records per selected project, including saved URLs and crawled pages for named projects. It skips global searches. Operator lookups still use the default. Shared corpus settings stay separate.
+
+Chats share saved fixes through the same project. For example, “That fixed it” keeps the recent product selection in the current topic. With writes enabled, the agent is asked to save a verified fix before replying. A different topic can then find it by product and symptom. The model chooses when to save, and search may take time to index new records.
 
 On routed agents, the plugin checks direct Streamient MCP calls and calls through `dispatch_action`. It blocks unverified operations, missing scope and mismatched destinations. Use the native tools for scoped reads and saves. Scheduled jobs, other clients and external scripts have independent permissions.
 

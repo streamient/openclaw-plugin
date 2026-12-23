@@ -378,21 +378,73 @@ const red = '3'.repeat(24);
 const blue = '4'.repeat(24);
 const routes = { main: [{ name: 'Ruby', aliases: ['Rby'], projectId: red }, { name: 'Azure', projectId: blue }] };
 
-function routed(t, companion = false) {
+function routed(t, companion = false, options = {}) {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, { body }) => {
     const data = body && JSON.parse(body);
     if (data) calls.push(data);
     if (data?.project) return Response.json({ memory: { _id: id, project: data.project } });
-    if (data?.project_id) return Response.json({ results: { memory: { hits: [{ document: { project_id: data.project_id, id: data.project_id, title: 'Decision', excerpt: 'Answer' } }] } } });
+    if (data?.project_id) {
+      const saved = calls.findLast(call => call.project === data.project_id);
+      const document = { project_id: data.project_id, id: data.project_id, title: saved?.title || 'Decision', excerpt: saved?.content || 'Answer' };
+      return Response.json({ results: { memory: { hits: [{ document }] } } });
+    }
     const key = new URL(url).pathname.split('/').at(-1);
     return Response.json({ memory: { _id: key, project: key, text_content: 'Answer' } });
   });
-  const state = register({ routes, autoRecall: true, writes: true }, companion);
+  const state = register({ routes, autoRecall: true, writes: true, ...options }, companion);
   const turn = (runId, sessionId = 'chat', extra = {}) => ({ ...ctx, sessionId, runId, trigger: 'user', toolAuthority: { allows: () => true, assertActive() {} }, ...extra });
   const ask = (context, currentUserMessage) => state.recall({ currentUserMessage, messages: [] }, context);
   return { ...state, turn, ask, calls };
 }
+
+for (const companion of [false, true]) {
+  test(`${companion ? 'Companion' : 'Memory'} recalls a verified fix across chats only in the matching project`, async t => {
+    const { ask, turn, tools } = routed(t, companion);
+    await ask(turn('report', 'first'), 'In Ruby, why does import fail with E771?');
+    const confirmation = turn('confirm', 'first');
+    await ask(confirmation, 'That fixed it!');
+    await tools(confirmation).at(-1).execute('save', { title: 'Ruby import E771', text: 'Refresh the mapping and retry.' });
+    for (const [run, query] of [['default', 'Import E771'], ['other', 'In Azure, import E771']]) {
+      assert.doesNotMatch((await ask(turn(run, 'second'), query)).prependContext, /Refresh the mapping/);
+    }
+    assert.match((await ask(turn('match', 'second'), 'In Ruby, import E771')).prependContext, /Refresh the mapping/);
+  });
+}
+
+test('trusted Telegram groups and topics share projects but keep independent follow-ups', async t => {
+  const { ask, turn, tools, memory, calls } = routed(t, false, { trustedTelegramGroups: { main: ['-123'] } });
+  const group = 'agent:main:telegram:group:-123';
+  function chat(run, sessionKey) {
+    const memoryAudience = { kind: 'conversation', agentId, sessionKey, sessionId: sessionKey };
+    return turn(run, sessionKey, { sessionKey, memoryAudience });
+  }
+  const root = chat('root', group);
+  const topic = chat('topic', group + ':topic:4');
+  await ask(root, 'In Ruby, what changed?');
+  await ask(topic, 'What about that decision?');
+  await ask(chat('again', group), 'What about that decision?');
+  assert.deepEqual(calls.map(c => c.project_id), [red, project, red]);
+  await tools(topic).at(-1).execute('save', { title: 'Decision', text: 'Monday' });
+  assert.equal(calls.at(-1).project, project);
+  const provider = await open(memory, { ...authority, sessionKey: topic.sessionKey, sessionId: topic.sessionId, audience: topic.memoryAudience });
+  await provider.search({ query: 'release' });
+  assert.equal(calls.at(-1).project_id, project);
+  assert.equal(provider.capabilities.store, true);
+  const count = calls.length;
+  for (const bad of [
+    ...[group + '4', group + ':topic:4:other', group.replace('main', 'other'), group.replace('telegram', 'discord'), group.replace('group', 'direct')].map(key => chat('bad', key)),
+    { ...root, sandboxed: true }, { ...root, sessionKey: 'other' }, { ...root, sessionId: 'other' }
+  ]) {
+    assert.deepEqual(tools(bad), []);
+    assert.equal(await ask(bad, 'Ruby'), undefined);
+    const denied = await open(memory, { ...authority, sessionKey: bad.sessionKey, sessionId: bad.sessionId, audience: bad.memoryAudience, sandboxed: bad.sandboxed });
+    await assert.rejects(denied.search({ query: 'release' }), /denied/);
+    assert.equal(denied.store, undefined);
+  }
+  assert.deepEqual(register().tools(root), []);
+  assert.equal(calls.length, count);
+});
 
 test('routing is per private chat, per run and works before any model tool call', async t => {
   const { ask, turn, calls, tools } = routed(t);

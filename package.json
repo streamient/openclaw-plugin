@@ -1,6 +1,6 @@
 {
   "name": "@streamient/openclaw-plugin",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Use Streamient as OpenClaw's memory provider and search project knowledge.",
   "license": "AGPL-3.0-only",
   "type": "module",

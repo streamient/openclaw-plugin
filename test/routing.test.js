@@ -70,6 +70,17 @@ test('retains related follow-ups and drops product scope for personal or fresh t
   assert.deepEqual(route('What about permissions?', ['unknown']).projects, []);
 });
 
+test('resolution confirmations keep the active issue in its project', () => {
+  for (const message of ['That fixed it!', 'That worked.', 'I solved it by clearing the cache.', 'It works now.', 'That solved the problem.', 'Fixed, thanks.']) {
+    assert.deepEqual(route(message, [mail]).projects, [mail], message);
+    assert.deepEqual(route(message).projects, []);
+  }
+  assert.deepEqual(route('That worked for Razuna.', [mail]).projects, [assets]);
+  assert.deepEqual(route('New topic: that worked.', [mail]).projects, []);
+  assert.deepEqual(route('Fixed costs for next year?', [mail]).projects, []);
+  assert.deepEqual(route('That fixed it.', [mail, assets]).projects, [mail, assets]);
+});
+
 test('rejects invalid and ambiguous route configuration', () => {
   assert.throws(() => createRouter(null), /array/);
   assert.throws(() => createRouter([{ name: 'Helpmonks', projectId: 'invalid' }]), /project ID/);
