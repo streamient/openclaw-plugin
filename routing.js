@@ -1,7 +1,7 @@
 const ignored = /(^[ \t]*>[^\n]*|```[\s\S]*?(?:```|(?![\s\S]))|~~~[\s\S]*?(?:~~~|(?![\s\S]))|`[^`\n]*(?:`|$)|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])|\b(?:[a-z][a-z\d+.-]{0,31}:\/\/|www\.)[^\s<>()]+|(?<![\w.+%-])[\w.+%-]+@(?:[\w-]+\.)+[\w-]+)/gimu;
 const personal = /^(?:(?:back|switch|return) to (?:my )?personal(?: (?:scope|project))?|personal(?: (?:scope|topic))?|new topic|unrelated(?: question)?)(?:[\s]*[,.:!?—-][\s]*|$)/iu;
 const preference = /\b(?:my personal (?:preference|notes|plans?)|my (?:food|music|travel|reading) preferences?|i (?:prefer|like|love|dislike|hate))\b/iu;
-const followUp = /^(?:and\b|also\b|(?:but )?what about\b|how about\b|follow[ -]?up\b|compare (?:them|both)\b|what else\b|(?:can|could|would) you (?:elaborate|expand|continue|explain (?:that|those|it))\b)|\b(?:did we\b[^.!?]*\b(?:that|those|the same)|that (?:one|change|decision|approach|feature|issue|project)|(?:does|did|is|are|was|were|can|could|would|will|should) (?:it|they|that|those)|(?:fix|explain|show|do|test|check) (?:it|that|those))\b/iu;
+const followUp = /^(?:and\b|also\b|(?:but )?what about\b|how about\b|follow[ -]?up\b|compare (?:them|both)\b|what else\b|(?:can|could|would) you (?:elaborate|expand|continue|explain (?:that|those|it))\b)|\b(?:(?:both products|the two products)|did we\b[^.!?]*\b(?:that|those|the same)|that (?:one|change|decision|approach|feature|issue|project)|(?:does|did|is|are|was|were|can|could|would|will|should) (?:it|they|that|those)|(?:fix|explain|show|do|test|check) (?:it|that|those))\b/iu;
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const key = value => value.toLowerCase().replace(/[ſς]/gu, letter => letter === 'ſ' ? 's' : 'σ');
 

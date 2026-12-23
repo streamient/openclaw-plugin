@@ -25,6 +25,7 @@ function register(options = {}, companion = false) {
       getRunContext({ runId, namespace }) { return prompts.get(runId + namespace); }
     },
     on(name, hook, opts) {
+      if (name === 'before_tool_call') { state.gate = hook; return; }
       if (name === 'before_model_resolve') {
         state.prepare = hook;
         return;
@@ -371,4 +372,83 @@ test('a line can be 220000 characters but no longer', async t => {
   assert.equal(note.offsets.length, 11);
   note.setContent(content + 'x', '2026-12-23T09:03:00.001Z');
   await assert.rejects(provider.get({ reference }), /streamient_get/);
+});
+
+const red = '3'.repeat(24);
+const blue = '4'.repeat(24);
+const routes = { main: [{ name: 'Ruby', aliases: ['Rby'], projectId: red }, { name: 'Azure', projectId: blue }] };
+
+function routed(t, companion = false) {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    const data = body && JSON.parse(body);
+    if (data) calls.push(data);
+    if (data?.project) return Response.json({ memory: { _id: id, project: data.project } });
+    if (data?.project_id) return Response.json({ results: { memory: { hits: [{ document: { project_id: data.project_id, id: data.project_id, title: 'Decision', excerpt: 'Answer' } }] } } });
+    const key = new URL(url).pathname.split('/').at(-1);
+    return Response.json({ memory: { _id: key, project: key, text_content: 'Answer' } });
+  });
+  const state = register({ routes, autoRecall: true, writes: true }, companion);
+  const turn = (runId, sessionId = 'chat', extra = {}) => ({ ...ctx, sessionId, runId, trigger: 'user', toolAuthority: { allows: () => true, assertActive() {} }, ...extra });
+  const ask = (context, currentUserMessage) => state.recall({ currentUserMessage, messages: [] }, context);
+  return { ...state, turn, ask, calls };
+}
+
+test('routing is per private chat, per run and works before any model tool call', async t => {
+  const { ask, turn, calls, tools } = routed(t);
+  const first = turn('a');
+  const search = tools(first)[0];
+  assert.match((await ask(first, 'In Rby, what changed?')).prependContext, /Ruby/);
+  assert.equal(calls[0].query, 'what changed?');
+  await ask(turn('b', 'other'), 'And now?');
+  await ask(turn('c'), 'And now?');
+  await ask(turn('d'), 'What about Azure?');
+  await search.execute('a', { query: 'Azure' });
+  assert.deepEqual(calls.map(v => v.project_id), [red, project, red, blue, red]);
+  const compare = turn('e');
+  const both = await ask(compare, 'Which of the two products is cheaper?');
+  for (const name of ['Ruby', 'Azure']) assert.ok(both.prependContext.includes(name));
+  await assert.rejects(tools(compare).at(-1).execute('1', { text: 'Unsafe' }), /single project/);
+  await ask(turn('f'), 'My personal preference is quiet mornings');
+  assert.equal(calls.at(-1).project_id, project);
+  await ask(turn('long'), 'x'.repeat(1200) + ' for Azure');
+  assert.equal(calls.at(-1).project_id, blue);
+  assert.equal(calls.at(-1).query.length, 1000);
+  assert.equal(calls.some(v => v.project), false);
+});
+
+test('native and MCP writes stay in scope, including indirect calls and detached compaction', async t => {
+  const { ask, turn, tools, gate, calls, recall } = routed(t);
+  const a = turn('one');
+  const message = 'For Ruby, ship on Monday.';
+  await ask(a, message);
+  await tools(a).at(-1).execute('one', { title: 'Release', text: 'Monday' });
+  const action = { toolName: 'dispatch_action', params: { id: 'mcp:Streamient:Streamient__store_memory', args: { project_id: blue } } };
+  assert.equal((await gate(action, a)).block, true);
+  for (const toolName of ['Streamient__chat', 'Streamient__read_email', 'Streamient__get_links']) assert.equal((await gate({ toolName, params: {} }, a)).block, true);
+  action.params.args.project_id = red;
+  assert.equal((await gate(action, turn('no-scope'))).block, true);
+  assert.equal(await gate(action, a), undefined);
+  assert.equal((await gate({ toolName: 'Streamient__search_knowledge', params: {} }, a)).block, true);
+  assert.equal((await gate({ toolName: 'Streamient__read_memory', params: { id: blue } }, a)).block, true);
+  assert.equal(await gate({ toolName: 'Streamient__read_memory', params: { id: red } }, a), undefined);
+  await ask(turn('two'), 'In Azure, when is the release?');
+  const flush = turn('flush', 'detached', { memoryFlush: { flushId: 'flush' }, resolveUserMessageExcerpt: value => message.includes(value) ? value : undefined });
+  const save = tools(flush).at(-1);
+  await recall({ currentUserMessage: 'Save', messages: [{ role: 'user', content: 'For Azure, ' + message }] }, { ...flush, trigger: 'memory' });
+  await assert.rejects(save.execute('a', { userExcerpt: message, text: 'Monday' }), /original user message/);
+  await recall({ currentUserMessage: 'Save', messages: [{ role: 'user', content: message }] }, { ...flush, trigger: 'memory' });
+  for (const userExcerpt of [undefined, 'Monday', 'Azure release']) await assert.rejects(save.execute('a', { userExcerpt, text: 'Monday' }), /original user message/);
+  await save.execute('b', { userExcerpt: message, text: 'Monday' });
+  assert.deepEqual(calls.filter(v => v.project).map(v => [v.project, v.source]), [[red, 'tool'], [red, 'flush']]);
+});
+
+test('missing or non-private turn authority cannot create a route and a shared corpus cannot overlap', async t => {
+  const { ask, turn, calls, tools } = routed(t, true);
+  for (const extra of [{ trigger: 'cron' }, { jobId: 'job' }, { sandboxed: true }, { memoryAudience: { kind: 'conversation', agentId } }, { inputProvenance: { kind: 'inter_session' } }, { toolAuthority: { allows: () => false } }]) {
+    assert.equal(await ask(turn('blocked', 'chat', extra), 'Ruby'), undefined);
+  }
+  await assert.rejects(tools(turn('blocked')).at(-1).execute('deny', { text: 'Monday' }), /verified/);
+  assert.equal(calls.length, 0);
+  assert.throws(() => register({ routes, sharedProjects: { other: red } }, true), /separate/);
 });

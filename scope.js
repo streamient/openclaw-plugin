@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRouter } from './routing.js';
 
 const sessionKey = ctx => ctx.sessionId && JSON.stringify([ctx.agentId, ctx.sessionId]);
-const fingerprint = (agent, text) => createHash('sha256').update(JSON.stringify([agent, text.trim()])).digest('hex');
+const fingerprint = text => createHash('sha256').update(text.trim()).digest('hex');
 
 function retain(map, key, value) {
   if (!key) return;
@@ -14,7 +14,6 @@ function retain(map, key, value) {
 export function createScopes(api, config, connection) {
   const routers = new Map();
   const sessions = new Map();
-  const sources = new Map();
   for (const [agent, routes] of Object.entries(config.routes || {})) {
     if (!config.projects?.[agent] || !routes.length) throw new Error('Each routed agent needs a private default project and named routes.');
     if (routes.some(r => r.projectId === config.projects[agent] || Object.values(config.sharedProjects || {}).includes(r.projectId))) throw new Error('Keep routed, default and shared projects separate.');
@@ -26,23 +25,41 @@ export function createScopes(api, config, connection) {
     if (scope && scope.agent === ctx.agentId && (!ctx.sessionId || scope.session === ctx.sessionId)) return scope;
   }
 
-  function select(ctx, message) {
-    const resolve = routers.get(ctx.agentId);
-    if (!resolve) return;
-    if (!ctx.runId || !ctx.sessionId || ctx.jobId || (ctx.trigger && ctx.trigger !== 'user') || (ctx.inputProvenance && ctx.inputProvenance.kind !== 'external_user')) return;
-    const key = sessionKey(ctx);
-    const last = sessions.get(key);
-    const previous = /\b(?:compare (?:them|both)|both products|the two products)\b/i.test(message) ? last?.pair : last?.projects;
-    const route = resolve(message, previous);
-    const projects = route.projects;
+  function routeMessage(resolve, message, last) {
+    const paired = /\b(?:compare (?:them|both)|both products|the two products)\b/i.test(message);
+    const route = resolve(message, paired ? last?.pair : last?.projects);
+    const { projects } = route;
     const pair = projects.length === 1 ? [...new Set([...projects, ...(last?.pair || [])])].slice(0, 2) : projects;
+    return { ...route, pair };
+  }
+
+  function select(ctx, message, history = []) {
+    const resolve = routers.get(ctx.agentId);
+    if (!resolve || !ctx.runId || !ctx.sessionId || ctx.jobId) return;
+    if (ctx.trigger === 'memory') {
+      // OpenClaw copies the transcript into a detached run. Its excerpt verifier also
+      // accepts substrings, so match only complete user messages in that same run.
+      const sources = {};
+      let last;
+      for (const m of history.slice(-128)) {
+        if (m?.role !== 'user' || m.synthetic || (m.provenance && m.provenance.kind !== 'external_user')) continue;
+        const text = typeof m.content === 'string' ? m.content : m.content?.filter?.(x => x.type === 'text').map(x => x.text).join('\n');
+        if (!text?.trim()) continue;
+        last = routeMessage(resolve, text, last);
+        const target = last.projects.length > 1 ? null : last.projects[0] || config.projects[ctx.agentId];
+        const digest = fingerprint(text);
+        sources[digest] = Object.hasOwn(sources, digest) && sources[digest] !== target ? null : target;
+      }
+      api.runContext.setRunContext({ runId: ctx.runId, namespace: 'flush', value: sources });
+      return;
+    }
+    if ((ctx.trigger && ctx.trigger !== 'user') || (ctx.inputProvenance && ctx.inputProvenance.kind !== 'external_user')) return;
+    const key = sessionKey(ctx);
+    const route = routeMessage(resolve, message, sessions.get(key));
+    const { projects, pair } = route;
     const scope = { agent: ctx.agentId, session: ctx.sessionId, projects: projects.length ? projects : [config.projects[ctx.agentId]], readOnly: Boolean(ctx.readOnly) };
     api.runContext.setRunContext({ runId: ctx.runId, namespace: 'route', value: scope });
     retain(sessions, key, { projects, pair, scope });
-    // Detached compaction has a different run and session. Keep no transcript text.
-    const digest = fingerprint(ctx.agentId, message);
-    const target = !ctx.readOnly && scope.projects.length === 1 ? scope.projects[0] : null;
-    retain(sources, digest, sources.has(digest) && sources.get(digest) !== target ? null : target);
     return { ...scope, query: route.query };
   }
 
@@ -55,7 +72,8 @@ export function createScopes(api, config, connection) {
     if (ctx.memoryFlush) {
       const excerpt = args.userExcerpt?.trim();
       const verified = excerpt && ctx.resolveUserMessageExcerpt?.(excerpt);
-      const project = verified && sources.get(fingerprint(ctx.agentId, verified));
+      const sources = ctx.runId && api.runContext.getRunContext({ runId: ctx.runId, namespace: 'flush' });
+      const project = verified && sources?.[fingerprint(verified)];
       if (!project) throw new Error('Supply the complete original user message for one recent, unambiguous decision.');
       scope = { projects: [project] };
     }
@@ -75,14 +93,16 @@ export function createScopes(api, config, connection) {
     const match = /^(?:mcp:streamient:)?streamient__(\w+)$/i.exec(tool);
     if (!match) return;
     const scope = current({ ...ctx, runId: ctx.runId || event.runId });
-    if (!scope) return;
     const args = dispatch ? event.params.args : event.params;
     const op = match[1].toLowerCase();
     const deny = { block: true, blockReason: 'Streamient request outside the active project. Use the scoped native tools or ask for one explicit project.' };
-    const write = /^(?:store_|save_|create_|update_|delete_|ingest_|add_|remove_|trigger_)/.test(op);
+    if (!scope || !args) return deny;
+    const write = /^(?:store_|save_|create_|update_|delete_|ingest_)/.test(op);
     if (write && (!config.writes || scope.readOnly || scope.projects.length !== 1)) return deny;
     if (args?.project_id !== undefined && !scope.projects.includes(args.project_id)) return deny;
-    if (/^(?:search_|list_|recall_|suggest_|store_|create_note|save_url|ingest_)/.test(op) && !args?.project_id) return deny;
+    if (/^(?:search_(?:knowledge|memory|notes|urls|emails)|list_(?:notes|urls|emails)|recall_memory|suggest_memory_tags|store_memory|create_note|save_url|ingest_email)$/.test(op)) {
+      return scope.projects.includes(args.project_id) ? undefined : deny;
+    }
     const record = /^(?:read|update|delete)_(memory|note|url|page)$/.exec(op);
     if (record) {
       try {
@@ -92,7 +112,7 @@ export function createScopes(api, config, connection) {
       } catch { return deny; }
       return deny;
     }
-    if (write && !args?.project_id) return deny;
+    return deny;
   }
 
   return { select, guard, targets, has: agent => routers.has(agent), session: ctx => sessions.get(sessionKey(ctx))?.scope };

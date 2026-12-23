@@ -162,13 +162,13 @@ export default {
     if (!config.autoRecall && !config.routes) return;
     // The embedded runner can omit currentUserMessage after it loads session history.
     api.on('before_model_resolve', (event, { runId }) => {
-      if (runId) api.runContext.setRunContext({ runId, namespace: 'recall', value: event.prompt.trim().slice(0, 1000) });
+      if (runId) api.runContext.setRunContext({ runId, namespace: 'recall', value: event.prompt.trim() });
     });
     api.on('before_prompt_build', async (event, ctx) => {
       const project = privateProject(config, ctx);
       if (!project || !ctx.toolAuthority?.allows('streamient_search')) return;
       const current = event.currentUserMessage ?? (ctx.runId ? api.runContext.getRunContext({ runId: ctx.runId, namespace: 'recall' }) : undefined);
-      const message = (current ?? (event.messages?.length === 0 ? event.prompt : ''))?.trim().slice(0, 1000);
+      const message = (current ?? (event.messages?.length === 0 ? event.prompt : ''))?.trim();
       if (!message) return;
       function check() {
         ctx.toolAuthority.assertActive();
@@ -176,12 +176,12 @@ export default {
       }
       try {
         check();
-        const route = scopes.select(ctx, message);
+        const route = scopes.select(ctx, message, event.messages);
         if (!config.autoRecall || (scopes.has(ctx.agentId) && !route)) return;
         const targets = route?.projects || [project];
         const signal = AbortSignal.timeout(3000);
         const groups = await Promise.allSettled(targets.map(async id => {
-          const rows = await connection(config, id, signal, check).search(route?.query || message, 3, id !== project);
+          const rows = await connection(config, id, signal, check).search((route?.query || message).slice(0, 1000), 3, id !== project);
           return rows.map(row => ({ ...row, projectId: id }));
         }));
         const failed = groups.filter(g => g.status === 'rejected');
