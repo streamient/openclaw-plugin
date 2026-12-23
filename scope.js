@@ -41,7 +41,7 @@ export function createScopes(api, config, connection) {
       // accepts substrings, so match only complete user messages in that same run.
       const sources = {};
       let last;
-      for (const m of history.slice(-128)) {
+      for (const m of history) {
         if (m?.role !== 'user' || m.synthetic || (m.provenance && m.provenance.kind !== 'external_user')) continue;
         const text = typeof m.content === 'string' ? m.content : m.content?.filter?.(x => x.type === 'text').map(x => x.text).join('\n');
         if (!text?.trim()) continue;
@@ -87,7 +87,8 @@ export function createScopes(api, config, connection) {
   }
 
   async function guard(event, ctx) {
-    if (!routers.has(ctx.agentId)) return;
+    // Scheduled jobs retain their own MCP policy and never inherit private chat scope.
+    if (!routers.has(ctx.agentId) || ctx.trigger === 'cron') return;
     const dispatch = event.toolName === 'dispatch_action';
     const tool = dispatch ? event.params?.id : event.toolName;
     const match = /^(?:mcp:streamient:)?streamient__(\w+)$/i.exec(tool);

@@ -423,9 +423,11 @@ test('native and MCP writes stay in scope, including indirect calls and detached
   const message = 'For Ruby, ship on Monday.';
   await ask(a, message);
   await tools(a).at(-1).execute('one', { title: 'Release', text: 'Monday' });
+  await assert.rejects(tools(a).at(-1).execute('private', { title: 'Ruby', text: 'My personal preference is quiet mornings' }), /conflicts/);
   const action = { toolName: 'dispatch_action', params: { id: 'mcp:Streamient:Streamient__store_memory', args: { project_id: blue } } };
   assert.equal((await gate(action, a)).block, true);
   for (const toolName of ['Streamient__chat', 'Streamient__read_email', 'Streamient__get_links']) assert.equal((await gate({ toolName, params: {} }, a)).block, true);
+  assert.equal(await gate(action, turn('job', 'automation', { trigger: 'cron' })), undefined);
   action.params.args.project_id = red;
   assert.equal((await gate(action, turn('no-scope'))).block, true);
   assert.equal(await gate(action, a), undefined);
@@ -451,4 +453,14 @@ test('missing or non-private turn authority cannot create a route and a shared c
   await assert.rejects(tools(turn('blocked')).at(-1).execute('deny', { text: 'Monday' }), /verified/);
   assert.equal(calls.length, 0);
   assert.throws(() => register({ routes, sharedProjects: { other: red } }, true), /separate/);
+});
+
+test('compaction follows the original project across long stretches of tool calls', async t => {
+  const { turn, tools, recall, calls } = routed(t);
+  const userExcerpt = 'And ship it on Monday.';
+  const messages = [{ role: 'user', content: 'In Ruby, when is the release?' }, ...Array(127).fill({ role: 'toolResult', content: 'Azure' }), { role: 'user', content: userExcerpt }];
+  const flush = turn('long', 'detached', { trigger: 'memory', memoryFlush: { flushId: 'long' }, resolveUserMessageExcerpt: () => userExcerpt });
+  await recall({ currentUserMessage: 'Save', messages }, flush);
+  await tools(flush).at(-1).execute('a', { userExcerpt, text: 'Monday' });
+  assert.equal(calls.at(-1).project, red);
 });

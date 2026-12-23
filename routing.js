@@ -35,10 +35,9 @@ export function createRouter(routes) {
     if (reset) return { projects: [], query: query.slice(reset?.[0].length ?? 0).trim() || query, explicit: true, personal: true };
 
     const prefix = focus && focus.exec(visible);
+    if (!prefix && preference.test(visible)) return { projects: [], query, explicit: true, personal: true };
     const projects = mention ? projectsFrom(prefix?.[1] || prefix?.[2] || visible) : [];
     if (projects.length) return { projects, query: query.slice(prefix?.[0].length ?? 0).trim() || query, explicit: true, personal: false };
-
-    if (preference.test(visible)) return { projects: [], query, explicit: true, personal: true };
 
     // shortcut: Recognize text cues only, add trusted topic context if follow-ups need semantic matching.
     const retained = followUp.test(visible) ? [...new Set(previous.filter(id => projectIds.has(id)))] : [];

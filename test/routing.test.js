@@ -57,6 +57,7 @@ test('retains related follow-ups and drops product scope for personal or fresh t
     'And which two ways did we test that Companion package?'
   ]) assert.deepEqual(route(message, [mail]).projects, [mail], message);
   assert.deepEqual(route('In Helpmonks, I like the archived mailbox view.').projects, [mail]);
+  assert.deepEqual(route('Remember my personal preference for Helpmonks notifications.', [mail]).projects, []);
   assert.deepEqual(route('Can it handle large files?', [assets]).projects, [assets]);
   assert.deepEqual(route('What is sourdough hydration?', [mail]).projects, []);
   assert.deepEqual(route('New topic: what about the train?', [mail]), {

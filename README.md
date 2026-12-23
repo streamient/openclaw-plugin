@@ -24,7 +24,7 @@ pnpm test
 
 ```sh
 npm pack --ignore-scripts
-openclaw plugins install --force --accept-capabilities ./streamient-openclaw-plugin-0.1.0.tgz
+openclaw plugins install --force --accept-capabilities ./streamient-openclaw-plugin-0.2.0.tgz
 ```
 
 **Enhance Memory Core or keep Knowledge** with the companion package instead.
@@ -32,7 +32,7 @@ openclaw plugins install --force --accept-capabilities ./streamient-openclaw-plu
 ```sh
 pnpm run companion
 npm pack ./dist/companion --ignore-scripts
-openclaw plugins install --force --accept-capabilities ./streamient-openclaw-companion-0.1.0.tgz
+openclaw plugins install --force --accept-capabilities ./streamient-openclaw-companion-0.2.0.tgz
 ```
 
 ## Connect a project
@@ -120,7 +120,35 @@ If a line exceeds the limit or the reader cannot reach a complete line in 60 req
 { "hooks": { "allowConversationAccess": true, "allowPromptModification": true } }
 ```
 
-On eligible turns, the plugin sends up to 1,000 characters of the request to Streamient, including sensitive text you may have entered. It searches only memories and notes. It passes up to three excerpts to the model as untrusted context. If the tool is denied, the current request cannot be isolated, or the search times out after three seconds, the turn continues without recalled text.
+On eligible turns, the plugin sends up to 1,000 characters of the request to Streamient, including sensitive text you may have entered. By default it searches memories and notes. It passes up to three excerpts to the model as untrusted context. If the tool is denied, the current request cannot be isolated, or the search times out after three seconds, the turn continues without recalled text.
+
+## Route private chats by project
+
+Add `routes` to either package's configuration. Keep a private default in `projects`. Give each product its own ID and unique names. Enable conversation access in the plugin's hooks as shown above. Enable prompt modification for automatic recall.
+
+```json
+{
+  "projects": { "main": "111111111111111111111111" },
+  "routes": {
+    "main": [
+      { "name": "Atlas", "projectId": "222222222222222222222222", "aliases": ["Atlas CRM"] },
+      { "name": "Beacon", "projectId": "333333333333333333333333" }
+    ]
+  },
+  "autoRecall": true
+}
+```
+
+- Ask “In Atlas, how do we assign mail?” to select Atlas. A leading scope takes priority over incidental mentions later in the message. The plugin ignores names in quotes, code spans, fenced code, email addresses and links.
+- Ask “What about permissions?” to continue, or “In Beacon, how does sharing work?” to switch. The plugin recognizes common English follow-up phrases. It keeps recent session choices in memory until eviction or a reload. Repeat the product name when the topic is unclear.
+- Ask “Compare Atlas and Beacon” to search each project separately. Comparisons are read-only. Name one project to save a decision.
+- Say “Back to personal” to return to the private default. Personal preference phrases use the private default unless you start with an explicit product scope. Messages without a recognized product or follow-up also use that default.
+
+The plugin selects projects before the model answers. Automatic recall searches up to three records per selected project, including saved URLs and crawled pages for named projects. It skips global searches. Operator lookups still use the default. Shared corpus settings stay separate.
+
+On routed agents, the plugin checks direct Streamient MCP calls and calls through `dispatch_action`. It blocks unverified operations, missing scope and mismatched destinations. Use the native tools for scoped reads and saves. Scheduled jobs, other clients and external scripts have independent permissions.
+
+For a pre-compaction save, the model must supply the complete original user message in `userExcerpt`. OpenClaw verifies the excerpt and the plugin checks its destination against the transcript. Ambiguous or missing evidence prevents the save. The model still decides which facts merit saving.
 
 ## Development
 
