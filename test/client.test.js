@@ -45,6 +45,54 @@ test('memory search sends strict types and verifies index and record scopes', as
 	assert.equal(http.mock.callCount(), 3);
 });
 
+test('search verifies only enough ranked hits to fill the result limit', async (t) => {
+	const extra = '666666666666666666666666';
+	const lower = '777777777777777777777777';
+	const failing = '888888888888888888888888';
+	const verified = [];
+	let unavailable = failing;
+	mockHttp(t, ({ pathname }) => {
+		if (pathname.endsWith('/search/mcp')) {
+			return Response.json({ results: {
+				memory: { hits: [result(memory), result(url), result(extra)] },
+				notes: { hits: [{ ...result(note), vector_distance: 0 }, result(lower), result(failing)] },
+			} });
+		}
+		const [collection, id] = pathname.split('/').slice(-2);
+		verified.push(id);
+		if (id === unavailable) return new Response(null, { status: 503 });
+		return Response.json({ [collection === 'memories' ? 'memory' : 'note']: { _id: id, project } });
+	});
+	const client = createClient(config);
+	assert.deepEqual((await client.search('runbook', 3)).map(({ id }) => id), [note, memory, url]);
+	assert.deepEqual(verified, [note, memory, url]);
+	unavailable = note;
+	await assert.rejects(client.search('runbook', 3), /HTTP 503/);
+});
+
+test('search fills open slots after duplicate, moved and missing hits', async (t) => {
+	const moved = '666666666666666666666666';
+	const missing = '777777777777777777777777';
+	const last = '888888888888888888888888';
+	const lower = '999999999999999999999999';
+	const verified = [];
+	mockHttp(t, ({ pathname }) => {
+		if (pathname.endsWith('/search/mcp')) {
+			return Response.json({ results: {
+				memory: { hits: [result(memory), result(memory), result(moved), result(missing)] },
+				notes: { hits: [result(note), result(url), result(last), result(lower)] },
+			} });
+		}
+		const [collection, id] = pathname.split('/').slice(-2);
+		verified.push(id);
+		if (id === missing) return new Response(null, { status: 404 });
+		if (id === lower) return new Response(null, { status: 503 });
+		return Response.json({ [collection === 'memories' ? 'memory' : 'note']: { _id: id, project: id === moved ? other : project } });
+	});
+	assert.deepEqual((await createClient(config).search('runbook', 4)).map(({ id }) => id), [memory, note, url, last]);
+	assert.deepEqual(verified, [memory, moved, missing, note, url, last]);
+});
+
 test('knowledge search and page reads use the indexed ID and verify the parent project', async (t) => {
 	let parentProject = project;
 	const http = mockHttp(t, ({ pathname, searchParams }, body) => {

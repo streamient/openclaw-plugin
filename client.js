@@ -124,8 +124,9 @@ export function createClient({ baseUrl, token, projectId, signal, assertCurrent 
 			const verified = [];
 			const checks = new Map();
 			const seen = new Set();
-			for (let i = 0; i < candidates.length && verified.length < limit; i += 8) {
-				const batch = await Promise.all(candidates.slice(i, i + 8).map(async (hit) => {
+			for (let i = 0; i < candidates.length && verified.length < limit;) {
+				const end = i + Math.min(8, limit - verified.length);
+				const batch = await Promise.all(candidates.slice(i, end).map(async (hit) => {
 					const key = hit.type + ':' + hit.id;
 					if (seen.has(key)) return null;
 					seen.add(key);
@@ -135,8 +136,9 @@ export function createClient({ baseUrl, token, projectId, signal, assertCurrent 
 					return await checks.get(recordKey) ? hit : null;
 				}));
 				verified.push(...batch.filter(Boolean));
+				i = end;
 			}
-			return verified.slice(0, limit);
+			return verified;
 		},
 
 		async get(type, id, offset = 0) {
